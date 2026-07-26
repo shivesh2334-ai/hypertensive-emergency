@@ -1,0 +1,6 @@
+{
+  "name": "Hypertensive Emergency Clinical Decision Support System",
+  "description": "Interactive diagnostic decision tree, guideline-based investigation & treatment Planner, medication directory, AI consultant chatbot, and Google Sheets research data collection backend for hypertensive emergency management.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
