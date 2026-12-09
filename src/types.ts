@@ -150,5 +150,8 @@ export interface GoogleSheetsConfig {
   webhookUrl: string;
   sheetName: string;
   autoSync: boolean;
+  spreadsheetId?: string;
+  spreadsheetUrl?: string;
+  spreadsheetTitle?: string;
   lastSyncedAt?: string;
 }

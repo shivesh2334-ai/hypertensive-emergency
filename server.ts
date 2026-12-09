@@ -1,5 +1,6 @@
 import express, { Request, Response } from 'express';
 import path from 'path';
+import fs from 'fs';
 import { createServer as createViteServer } from 'vite';
 import { GoogleGenAI } from '@google/genai';
 import { PatientResearchRecord } from './src/types';
@@ -9,63 +10,132 @@ const PORT = 3000;
 
 app.use(express.json({ limit: '10mb' }));
 
-// In-memory research database store for patient tracking
-let savedSheetsConfig = {
-  webhookUrl: '',
-  sheetName: 'Hypertensive_Emergency_Research',
-  autoSync: true
-};
+// Persistent Disk Storage Helpers
+const DATA_DIR = path.join(process.cwd(), 'data');
+const PATIENTS_FILE = path.join(DATA_DIR, 'patients_data.json');
+const CONFIG_FILE = path.join(DATA_DIR, 'sheets_config.json');
 
-let researchPatientsStore: PatientResearchRecord[] = [
-  {
-    id: 'pt-101',
-    patientInitials: 'J.D.',
-    age: 58,
-    gender: 'Male',
-    primaryDiagnosis: 'Malignant Hypertension with TMA',
-    medicationGiven: 'Labetalol',
-    medicationDose: '0.5 mg/kg IV bolus then 4 mg/min infusion',
-    route: 'Intravenous',
-    entryTimestamp: new Date(Date.now() - 3600000 * 2).toISOString(),
-    bpLogs: [
-      { timeOffset: '0 min (Baseline)', sbp: 220, dbp: 130, hr: 98, map: 160 },
-      { timeOffset: '30 min', sbp: 195, dbp: 118, hr: 88, map: 143 },
-      { timeOffset: '60 min', sbp: 180, dbp: 110, hr: 82, map: 133 },
-      { timeOffset: '90 min', sbp: 172, dbp: 104, hr: 78, map: 126 },
-      { timeOffset: '120 min', sbp: 165, dbp: 100, hr: 74, map: 121 }
-    ],
-    adverseEvents: [],
-    syncedToGoogleSheets: false,
-    notes: 'Retinopathy Grade III present. Renal function stabilized.'
-  },
-  {
-    id: 'pt-102',
-    patientInitials: 'M.S.',
-    age: 64,
-    gender: 'Female',
-    primaryDiagnosis: 'Acute Cardiogenic Pulmonary Edema',
-    medicationGiven: 'Nitroglycerine + Furosemide',
-    medicationDose: '20 µg/min IV infusion + 40mg Furosemide',
-    route: 'Intravenous',
-    entryTimestamp: new Date(Date.now() - 3600000 * 5).toISOString(),
-    bpLogs: [
-      { timeOffset: '0 min (Baseline)', sbp: 205, dbp: 120, hr: 112, map: 148 },
-      { timeOffset: '30 min', sbp: 170, dbp: 102, hr: 96, map: 124 },
-      { timeOffset: '60 min', sbp: 148, dbp: 90, hr: 84, map: 109 }
-    ],
-    adverseEvents: [
-      {
-        id: 'ae-1',
-        type: 'Transient Headache',
-        onsetMinutes: 20,
-        description: 'Mild throbbing headache associated with nitroglycerine infusion',
-        severity: 'Mild'
-      }
-    ],
-    syncedToGoogleSheets: true,
-    notes: 'Rapid improvement in orthopnoea and peripheral O2 saturation.'
+function ensureDataDir() {
+  if (!fs.existsSync(DATA_DIR)) {
+    try {
+      fs.mkdirSync(DATA_DIR, { recursive: true });
+    } catch (err) {
+      console.error('Error creating data directory:', err);
+    }
   }
-];
+}
+
+function loadSavedSheetsConfig() {
+  ensureDataDir();
+  const defaultConfig = {
+    webhookUrl: '',
+    sheetName: 'Hypertensive Emergency Clinical Trial Data',
+    autoSync: true,
+    spreadsheetId: '',
+    spreadsheetUrl: '',
+    spreadsheetTitle: ''
+  };
+
+  if (fs.existsSync(CONFIG_FILE)) {
+    try {
+      const data = fs.readFileSync(CONFIG_FILE, 'utf-8');
+      return { ...defaultConfig, ...JSON.parse(data) };
+    } catch (e) {
+      console.error('Failed to load sheets config from disk:', e);
+    }
+  }
+  return defaultConfig;
+}
+
+function saveSheetsConfigToDisk(config: any) {
+  ensureDataDir();
+  try {
+    fs.writeFileSync(CONFIG_FILE, JSON.stringify(config, null, 2));
+  } catch (e) {
+    console.error('Failed to save sheets config to disk:', e);
+  }
+}
+
+function loadPatientsFromDisk(): PatientResearchRecord[] {
+  ensureDataDir();
+  if (fs.existsSync(PATIENTS_FILE)) {
+    try {
+      const data = fs.readFileSync(PATIENTS_FILE, 'utf-8');
+      const parsed = JSON.parse(data);
+      if (Array.isArray(parsed)) return parsed;
+    } catch (e) {
+      console.error('Failed to load patients from disk:', e);
+    }
+  }
+
+  // Initial seed patient cases if file does not exist
+  const seedPatients: PatientResearchRecord[] = [
+    {
+      id: 'pt-seed-1',
+      patientInitials: 'J.D.',
+      age: 58,
+      gender: 'Male',
+      primaryDiagnosis: 'Malignant Hypertension with Grade 3 Retinopathy & AKI',
+      medicationGiven: 'Labetalol IV',
+      medicationDose: '20mg IV bolus over 2 min, then 2mg/min infusion',
+      route: 'Intravenous',
+      entryTimestamp: new Date(Date.now() - 3600000 * 5).toISOString(),
+      bpLogs: [
+        { timeOffset: '0 min (Baseline)', sbp: 220, dbp: 130, map: 160 },
+        { timeOffset: '30 min', sbp: 195, dbp: 115, map: 142 },
+        { timeOffset: '60 min', sbp: 180, dbp: 105, map: 130 },
+        { timeOffset: '90 min', sbp: 165, dbp: 95, map: 118 }
+      ],
+      adverseEvents: [],
+      syncedToGoogleSheets: false,
+      notes: 'Initial SBP target achieved safely with ~25% MAP reduction over first 2 hours.'
+    },
+    {
+      id: 'pt-seed-2',
+      patientInitials: 'M.K.',
+      age: 34,
+      gender: 'Female',
+      primaryDiagnosis: 'Eclampsia / Severe Preeclampsia (32 Wks Gestation)',
+      medicationGiven: 'Hydralazine IV + Magnesium Sulfate',
+      medicationDose: '5mg IV slow bolus; MgSO4 4g loading dose',
+      route: 'Intravenous',
+      entryTimestamp: new Date(Date.now() - 3600000 * 24).toISOString(),
+      bpLogs: [
+        { timeOffset: '0 min (Baseline)', sbp: 185, dbp: 118, map: 140 },
+        { timeOffset: '30 min', sbp: 160, dbp: 102, map: 121 },
+        { timeOffset: '60 min', sbp: 150, dbp: 95, map: 113 },
+        { timeOffset: '90 min', sbp: 140, dbp: 88, map: 105 }
+      ],
+      adverseEvents: [
+        {
+          id: 'ae-1',
+          type: 'Severe Hypotensive Overshoot',
+          onsetMinutes: 25,
+          description: 'Transient maternal flushing and mild dizziness post hydralazine bolus',
+          severity: 'Mild'
+        }
+      ],
+      syncedToGoogleSheets: false,
+      notes: 'Seizure activity controlled with MgSO4 loading. Fetal heart rate monitored continuously.'
+    }
+  ];
+
+  savePatientsToDisk(seedPatients);
+  return seedPatients;
+}
+
+function savePatientsToDisk(patients: PatientResearchRecord[]) {
+  ensureDataDir();
+  try {
+    fs.writeFileSync(PATIENTS_FILE, JSON.stringify(patients, null, 2));
+  } catch (e) {
+    console.error('Failed to save patients to disk:', e);
+  }
+}
+
+// In-memory active stores loaded from disk
+let savedSheetsConfig = loadSavedSheetsConfig();
+let researchPatientsStore: PatientResearchRecord[] = loadPatientsFromDisk();
 
 // Initialize Gemini API
 const ai = new GoogleGenAI({
@@ -149,13 +219,17 @@ app.post('/api/research/patients', (req: Request, res: Response) => {
   const existingIndex = researchPatientsStore.findIndex(p => p.id === patientData.id);
   
   if (existingIndex >= 0) {
-    researchPatientsStore[existingIndex] = patientData;
+    researchPatientsStore[existingIndex] = {
+      ...researchPatientsStore[existingIndex],
+      ...patientData
+    };
   } else {
     patientData.id = patientData.id || `pt-${Date.now()}`;
     patientData.entryTimestamp = patientData.entryTimestamp || new Date().toISOString();
     researchPatientsStore.unshift(patientData);
   }
 
+  savePatientsToDisk(researchPatientsStore);
   res.json({ success: true, patient: patientData, total: researchPatientsStore.length });
 });
 
@@ -163,6 +237,7 @@ app.post('/api/research/patients', (req: Request, res: Response) => {
 app.delete('/api/research/patients/:id', (req: Request, res: Response) => {
   const { id } = req.params;
   researchPatientsStore = researchPatientsStore.filter(p => p.id !== id);
+  savePatientsToDisk(researchPatientsStore);
   res.json({ success: true, total: researchPatientsStore.length });
 });
 
@@ -173,12 +248,16 @@ app.get('/api/research/sheets-config', (req: Request, res: Response) => {
 
 // Research API: Save Google Sheets Configuration
 app.post('/api/research/sheets-config', (req: Request, res: Response) => {
-  const { webhookUrl, sheetName, autoSync } = req.body;
+  const { webhookUrl, sheetName, autoSync, spreadsheetId, spreadsheetUrl, spreadsheetTitle } = req.body;
   savedSheetsConfig = {
     webhookUrl: webhookUrl !== undefined ? webhookUrl : savedSheetsConfig.webhookUrl,
     sheetName: sheetName || savedSheetsConfig.sheetName,
-    autoSync: autoSync !== undefined ? autoSync : savedSheetsConfig.autoSync
+    autoSync: autoSync !== undefined ? autoSync : savedSheetsConfig.autoSync,
+    spreadsheetId: spreadsheetId !== undefined ? spreadsheetId : savedSheetsConfig.spreadsheetId,
+    spreadsheetUrl: spreadsheetUrl !== undefined ? spreadsheetUrl : savedSheetsConfig.spreadsheetUrl,
+    spreadsheetTitle: spreadsheetTitle !== undefined ? spreadsheetTitle : savedSheetsConfig.spreadsheetTitle,
   };
+  saveSheetsConfigToDisk(savedSheetsConfig);
   res.json({ success: true, config: savedSheetsConfig });
 });
 

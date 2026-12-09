@@ -47,6 +47,19 @@ export default function App() {
     }
   };
 
+  const handleDeletePatientRecord = async (patientId: string) => {
+    try {
+      const res = await fetch(`/api/research/patients/${patientId}`, {
+        method: 'DELETE'
+      });
+      if (res.ok) {
+        fetchPatients();
+      }
+    } catch (err) {
+      console.error('Error deleting patient record:', err);
+    }
+  };
+
   return (
     <div className="min-h-screen bg-slate-100 text-slate-900 font-sans antialiased selection:bg-rose-500 selection:text-white pb-12">
       
@@ -80,6 +93,7 @@ export default function App() {
             patients={patients}
             onRefreshPatients={fetchPatients}
             onAddPatient={(record) => handleAddPatientRecord(record)}
+            onDeletePatient={handleDeletePatientRecord}
           />
         )}
       </main>

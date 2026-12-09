@@ -21,19 +21,22 @@ import {
   Info,
   ExternalLink,
   LogOut,
-  Sparkles
+  Sparkles,
+  Pencil
 } from 'lucide-react';
 
 interface ResearchPortalProps {
   patients: PatientResearchRecord[];
   onRefreshPatients: () => void;
   onAddPatient: (patient: PatientResearchRecord) => void;
+  onDeletePatient?: (id: string) => void;
 }
 
 export const ResearchPortal: React.FC<ResearchPortalProps> = ({
   patients,
   onRefreshPatients,
-  onAddPatient
+  onAddPatient,
+  onDeletePatient
 }) => {
   const [sheetsConfig, setSheetsConfig] = useState<GoogleSheetsConfig>({
     webhookUrl: '',
@@ -47,6 +50,7 @@ export const ResearchPortal: React.FC<ResearchPortalProps> = ({
   const [isLoggingIn, setIsLoggingIn] = useState(false);
   const [directSheetId, setDirectSheetId] = useState<string>('');
   const [directSheetUrl, setDirectSheetUrl] = useState<string>('');
+  const [directSheetTitle, setDirectSheetTitle] = useState<string>('Hypertensive Emergency Clinical Trial Data');
   const [isCreatingSheet, setIsCreatingSheet] = useState(false);
 
   const [showConfigModal, setShowConfigModal] = useState(false);
@@ -71,12 +75,14 @@ export const ResearchPortal: React.FC<ResearchPortalProps> = ({
     return () => unsubscribe();
   }, []);
 
-  // Load Google Sheet Direct ID / Webhook config from LocalStorage & Server
+  // Load Google Sheet Direct ID / Title / Webhook config from LocalStorage & Server
   useEffect(() => {
     const savedSheetId = localStorage.getItem('google_direct_sheet_id');
     const savedSheetUrl = localStorage.getItem('google_direct_sheet_url');
+    const savedSheetTitle = localStorage.getItem('google_direct_sheet_title');
     if (savedSheetId) setDirectSheetId(savedSheetId);
     if (savedSheetUrl) setDirectSheetUrl(savedSheetUrl);
+    if (savedSheetTitle) setDirectSheetTitle(savedSheetTitle);
 
     const localSaved = localStorage.getItem('google_sheets_config');
     if (localSaved) {
@@ -93,9 +99,23 @@ export const ResearchPortal: React.FC<ResearchPortalProps> = ({
     fetch('/api/research/sheets-config')
       .then(res => res.json())
       .then(data => {
-        if (data.config && data.config.webhookUrl) {
-          setSheetsConfig(data.config);
-          localStorage.setItem('google_sheets_config', JSON.stringify(data.config));
+        if (data.config) {
+          if (data.config.webhookUrl) {
+            setSheetsConfig(data.config);
+            localStorage.setItem('google_sheets_config', JSON.stringify(data.config));
+          }
+          if (data.config.spreadsheetId) {
+            setDirectSheetId(data.config.spreadsheetId);
+            localStorage.setItem('google_direct_sheet_id', data.config.spreadsheetId);
+          }
+          if (data.config.spreadsheetUrl) {
+            setDirectSheetUrl(data.config.spreadsheetUrl);
+            localStorage.setItem('google_direct_sheet_url', data.config.spreadsheetUrl);
+          }
+          if (data.config.spreadsheetTitle) {
+            setDirectSheetTitle(data.config.spreadsheetTitle);
+            localStorage.setItem('google_direct_sheet_title', data.config.spreadsheetTitle);
+          }
         }
       })
       .catch(err => console.error('Error fetching sheets config from server:', err));
@@ -143,11 +163,27 @@ export const ResearchPortal: React.FC<ResearchPortalProps> = ({
     setIsCreatingSheet(true);
     setSyncStatusMsg(null);
     try {
-      const sheetInfo = await createGoogleSheet(accessToken, 'Hypertensive Emergency Clinical Trial Data');
+      const sheetTitle = 'Hypertensive Emergency Clinical Trial Data';
+      const sheetInfo = await createGoogleSheet(accessToken, sheetTitle);
       setDirectSheetId(sheetInfo.spreadsheetId);
       setDirectSheetUrl(sheetInfo.spreadsheetUrl);
+      setDirectSheetTitle(sheetInfo.title || sheetTitle);
+
       localStorage.setItem('google_direct_sheet_id', sheetInfo.spreadsheetId);
       localStorage.setItem('google_direct_sheet_url', sheetInfo.spreadsheetUrl);
+      localStorage.setItem('google_direct_sheet_title', sheetInfo.title || sheetTitle);
+
+      // Persist config to backend server so it stays connected across sessions
+      fetch('/api/research/sheets-config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ...sheetsConfig,
+          spreadsheetId: sheetInfo.spreadsheetId,
+          spreadsheetUrl: sheetInfo.spreadsheetUrl,
+          spreadsheetTitle: sheetInfo.title || sheetTitle
+        })
+      }).catch(err => console.error('Failed to persist sheet config to server:', err));
 
       // Append existing cases automatically
       if (patients.length > 0) {
@@ -156,7 +192,7 @@ export const ResearchPortal: React.FC<ResearchPortalProps> = ({
 
       setSyncStatusMsg({
         type: 'success',
-        text: `Created Google Sheet "${sheetInfo.title}" and populated ${patients.length} case(s)!`
+        text: `Connected to Google Sheet "${sheetInfo.title || sheetTitle}" and populated ${patients.length} record(s)!`
       });
     } catch (err: any) {
       setSyncStatusMsg({
@@ -166,6 +202,35 @@ export const ResearchPortal: React.FC<ResearchPortalProps> = ({
     } finally {
       setIsCreatingSheet(false);
     }
+  };
+
+  const handleDisconnectSheet = async () => {
+    setDirectSheetId('');
+    setDirectSheetUrl('');
+    setDirectSheetTitle('Hypertensive Emergency Clinical Trial Data');
+    localStorage.removeItem('google_direct_sheet_id');
+    localStorage.removeItem('google_direct_sheet_url');
+    localStorage.removeItem('google_direct_sheet_title');
+
+    try {
+      await fetch('/api/research/sheets-config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ...sheetsConfig,
+          spreadsheetId: '',
+          spreadsheetUrl: '',
+          spreadsheetTitle: ''
+        })
+      });
+    } catch (err) {
+      console.error('Failed to clear sheet config on server:', err);
+    }
+
+    setSyncStatusMsg({
+      type: 'success',
+      text: 'Disconnected Google Sheet connection.'
+    });
   };
 
   const handleSaveConfig = async (newConfig?: GoogleSheetsConfig) => {
@@ -214,6 +279,7 @@ export const ResearchPortal: React.FC<ResearchPortalProps> = ({
   };
 
   // New Patient Form State
+  const [editingPatientId, setEditingPatientId] = useState<string | null>(null);
   const [patientInitials, setPatientInitials] = useState('A.B.');
   const [patientAge, setPatientAge] = useState(62);
   const [patientGender, setPatientGender] = useState<'Male' | 'Female' | 'Other'>('Male');
@@ -239,6 +305,120 @@ export const ResearchPortal: React.FC<ResearchPortalProps> = ({
   const [aeOnset, setAeOnset] = useState(45);
   const [aeDesc, setAeDesc] = useState('Serum creatinine rose by 0.4 mg/dL during acute lowering');
   const [aeSeverity, setAeSeverity] = useState<'Mild' | 'Moderate' | 'Severe' | 'Life-Threatening'>('Moderate');
+
+  const handleOpenAddModal = (patientToEdit?: PatientResearchRecord) => {
+    if (patientToEdit) {
+      setEditingPatientId(patientToEdit.id);
+      setPatientInitials(patientToEdit.patientInitials);
+      setPatientAge(patientToEdit.age);
+      setPatientGender(patientToEdit.gender);
+      setPrimaryDiagnosis(patientToEdit.primaryDiagnosis);
+      setMedicationGiven(patientToEdit.medicationGiven);
+      setMedicationDose(patientToEdit.medicationDose);
+      setRoute(patientToEdit.route || 'Intravenous');
+      setNotes(patientToEdit.notes || '');
+
+      const bp0 = patientToEdit.bpLogs.find(l => l.timeOffset.includes('0'));
+      const bp30 = patientToEdit.bpLogs.find(l => l.timeOffset.includes('30'));
+      const bp60 = patientToEdit.bpLogs.find(l => l.timeOffset.includes('60'));
+      const bp90 = patientToEdit.bpLogs.find(l => l.timeOffset.includes('90'));
+
+      setSbp0(bp0 ? bp0.sbp : 215);
+      setDbp0(bp0 ? bp0.dbp : 125);
+      setSbp30(bp30 ? bp30.sbp : 185);
+      setDbp30(bp30 ? bp30.dbp : 110);
+      setSbp60(bp60 ? bp60.sbp : 170);
+      setDbp60(bp60 ? bp60.dbp : 100);
+      setSbp90(bp90 ? bp90.sbp : 160);
+      setDbp90(bp90 ? bp90.dbp : 95);
+
+      setAdverseEvents(patientToEdit.adverseEvents || []);
+    } else {
+      setEditingPatientId(null);
+      setPatientInitials('A.B.');
+      setPatientAge(58);
+      setPatientGender('Male');
+      setPrimaryDiagnosis('Malignant Hypertension with Retinopathy & AKI');
+      setMedicationGiven('Labetalol IV');
+      setMedicationDose('20mg IV bolus, then 2mg/min infusion');
+      setRoute('Intravenous');
+      setNotes('Initial SBP target achieved safely with ~25% MAP reduction.');
+      setSbp0(215); setDbp0(128);
+      setSbp30(190); setDbp30(112);
+      setSbp60(175); setDbp60(102);
+      setSbp90(162); setDbp90(92);
+      setAdverseEvents([]);
+    }
+    setShowAddModal(true);
+  };
+
+  const handleApplyPreset = (presetKey: string) => {
+    if (presetKey === 'malignant_htn') {
+      setPatientInitials('J.D.');
+      setPatientAge(58);
+      setPatientGender('Male');
+      setPrimaryDiagnosis('Malignant Hypertension with Retinopathy & AKI');
+      setMedicationGiven('Labetalol IV');
+      setMedicationDose('20mg IV bolus, then 2mg/min infusion');
+      setRoute('Intravenous');
+      setSbp0(220); setDbp0(130);
+      setSbp30(195); setDbp30(115);
+      setSbp60(180); setDbp60(105);
+      setSbp90(165); setDbp90(95);
+      setAdverseEvents([]);
+      setNotes('Target MAP reduction of 20-25% achieved safely in 2 hours.');
+    } else if (presetKey === 'eclampsia') {
+      setPatientInitials('M.K.');
+      setPatientAge(32);
+      setPatientGender('Female');
+      setPrimaryDiagnosis('Severe Preeclampsia / Eclampsia (34 Wks Gestation)');
+      setMedicationGiven('Hydralazine IV + Magnesium Sulfate');
+      setMedicationDose('5mg IV slow bolus; MgSO4 4g loading dose');
+      setRoute('Intravenous');
+      setSbp0(185); setDbp0(118);
+      setSbp30(160); setDbp30(102);
+      setSbp60(150); setDbp60(95);
+      setSbp90(140); setDbp90(88);
+      setAdverseEvents([
+        {
+          id: `ae-${Date.now()}`,
+          type: 'Severe Hypotensive Overshoot',
+          onsetMinutes: 20,
+          description: 'Transient maternal flushing post bolus',
+          severity: 'Mild'
+        }
+      ]);
+      setNotes('Seizures controlled with MgSO4 loading.');
+    } else if (presetKey === 'aortic_dissection') {
+      setPatientInitials('R.S.');
+      setPatientAge(64);
+      setPatientGender('Male');
+      setPrimaryDiagnosis('Acute Aortic Dissection Type A');
+      setMedicationGiven('Esmolol IV + Nitroprusside');
+      setMedicationDose('500 mcg/kg loading bolus, then 50 mcg/kg/min infusion');
+      setRoute('Intravenous');
+      setSbp0(210); setDbp0(120);
+      setSbp30(140); setDbp30(82);
+      setSbp60(118); setDbp60(72);
+      setSbp90(115); setDbp90(70);
+      setAdverseEvents([]);
+      setNotes('Target SBP < 120 and HR < 60 bpm achieved in 30 minutes.');
+    } else if (presetKey === 'pulmonary_edema') {
+      setPatientInitials('H.L.');
+      setPatientAge(67);
+      setPatientGender('Female');
+      setPrimaryDiagnosis('Hypertensive Emergency with Acute Pulmonary Edema');
+      setMedicationGiven('Nitroglycerin IV + Furosemide');
+      setMedicationDose('20 mcg/min IV infusion + 40mg IV furosemide');
+      setRoute('Intravenous');
+      setSbp0(205); setDbp0(115);
+      setSbp30(175); setDbp30(100);
+      setSbp60(155); setDbp60(90);
+      setSbp90(140); setDbp90(85);
+      setAdverseEvents([]);
+      setNotes('Dyspnoea and rales improved significantly after SBP reduction below 140.');
+    }
+  };
 
   const sampleAppsScriptCode = `// Google Apps Script to collect Hypertensive Emergency Research Data
 function doPost(e) {
@@ -329,8 +509,8 @@ function doPost(e) {
     const map60 = Math.round(dbp60 + (sbp60 - dbp60) / 3);
     const map90 = Math.round(dbp90 + (sbp90 - dbp90) / 3);
 
-    const newRecord: PatientResearchRecord = {
-      id: `pt-${Date.now()}`,
+    const recordToSave: PatientResearchRecord = {
+      id: editingPatientId || `pt-${Date.now()}`,
       patientInitials,
       age: patientAge,
       gender: patientGender,
@@ -338,7 +518,9 @@ function doPost(e) {
       medicationGiven,
       medicationDose,
       route,
-      entryTimestamp: new Date().toISOString(),
+      entryTimestamp: editingPatientId
+        ? (patients.find(p => p.id === editingPatientId)?.entryTimestamp || new Date().toISOString())
+        : new Date().toISOString(),
       bpLogs: [
         { timeOffset: '0 min (Baseline)', sbp: sbp0, dbp: dbp0, map: map0 },
         { timeOffset: '30 min', sbp: sbp30, dbp: dbp30, map: map30 },
@@ -350,8 +532,29 @@ function doPost(e) {
       notes
     };
 
-    onAddPatient(newRecord);
+    onAddPatient(recordToSave);
     setShowAddModal(false);
+    setEditingPatientId(null);
+
+    // Auto-sync case to connected Google Sheet in background
+    if (accessToken && directSheetId) {
+      appendRecordsToSheet(accessToken, directSheetId, [recordToSave])
+        .then(res => {
+          setSyncStatusMsg({
+            type: 'success',
+            text: `Successfully ${editingPatientId ? 'updated' : 'saved'} case in "${directSheetTitle || 'Hypertensive Emergency Clinical Trial Data'}"!`
+          });
+        })
+        .catch(err => {
+          console.warn('Background sheet auto-sync failed:', err);
+        });
+    } else if (sheetsConfig.webhookUrl) {
+      fetch('/api/research/sync-sheets', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ webhookUrl: sheetsConfig.webhookUrl, patientIds: [recordToSave.id] })
+      }).catch(err => console.warn('Webhook auto-sync failed:', err));
+    }
   };
 
   const handleSyncToSheets = async () => {
@@ -362,15 +565,16 @@ function doPost(e) {
       // 1. Direct Google Sheets REST API sync if Google OAuth token & Sheet ID exist
       if (accessToken && directSheetId) {
         const res = await appendRecordsToSheet(accessToken, directSheetId, patients);
-        let msgText = `Directly synced with Google Sheet!`;
+        const activeTitle = directSheetTitle || 'Hypertensive Emergency Clinical Trial Data';
+        let msgText = `Synced with Google Sheet "${activeTitle}"!`;
         if (res.addedRows > 0 && res.updatedRows > 0) {
-          msgText = `Synced with Google Sheet: ${res.addedRows} new case(s) added, ${res.updatedRows} existing record(s) updated.`;
+          msgText = `Synced with "${activeTitle}": ${res.addedRows} new case(s) added, ${res.updatedRows} existing record(s) updated in place.`;
         } else if (res.addedRows > 0) {
-          msgText = `Synced with Google Sheet: ${res.addedRows} new case(s) added.`;
+          msgText = `Synced with "${activeTitle}": ${res.addedRows} new case(s) added.`;
         } else if (res.updatedRows > 0) {
-          msgText = `Synced with Google Sheet: ${res.updatedRows} existing record(s) updated in place (no duplicates).`;
+          msgText = `Synced with "${activeTitle}": ${res.updatedRows} existing record(s) updated in place (no duplicates).`;
         } else {
-          msgText = `Google Sheet is already up to date (${res.totalProcessed} records verified).`;
+          msgText = `"${activeTitle}" is up to date (${res.totalProcessed} records verified).`;
         }
 
         setSyncStatusMsg({
@@ -488,7 +692,7 @@ function doPost(e) {
           )}
 
           <button
-            onClick={() => setShowAddModal(true)}
+            onClick={() => handleOpenAddModal()}
             className="bg-blue-600 hover:bg-blue-700 text-white font-semibold text-xs px-3.5 py-2 rounded-xl shadow-xs transition-all flex items-center space-x-1.5"
           >
             <Plus className="w-4 h-4" />
@@ -566,9 +770,9 @@ function doPost(e) {
             </div>
             <div className="text-emerald-200/90 mt-0.5">
               {directSheetUrl ? (
-                <span>Connected Sheet: <a href={directSheetUrl} target="_blank" rel="noopener noreferrer" className="underline font-mono text-white">{directSheetUrl}</a></span>
+                <span>Connected Sheet: <strong className="text-white font-semibold">{directSheetTitle || 'Hypertensive Emergency Clinical Trial Data'}</strong></span>
               ) : sheetsConfig.webhookUrl ? (
-                <span>Connected Webhook: <code className="bg-emerald-950 px-2 py-0.5 rounded text-[11px] font-mono">{sheetsConfig.webhookUrl.slice(0, 45)}...</code></span>
+                <span>Connected Webhook: <strong className="text-white font-semibold">Active Apps Script Webhook</strong></span>
               ) : (
                 <span>Connect Google Sheets to stream research records directly into your spreadsheet. Click 'Create Google Sheet' to provision automatically!</span>
               )}
@@ -621,42 +825,82 @@ function doPost(e) {
         </div>
 
         <div className="divide-y divide-slate-100">
-          {patients.map((pt) => {
-            const baseline = pt.bpLogs.find(l => l.timeOffset.includes('0'));
-            const bp30 = pt.bpLogs.find(l => l.timeOffset.includes('30'));
-            const bp60 = pt.bpLogs.find(l => l.timeOffset.includes('60'));
-            const bp90 = pt.bpLogs.find(l => l.timeOffset.includes('90'));
+          {patients.length === 0 ? (
+            <div className="p-12 text-center space-y-3">
+              <div className="w-12 h-12 rounded-full bg-slate-100 text-slate-400 flex items-center justify-center mx-auto">
+                <Table className="w-6 h-6" />
+              </div>
+              <h4 className="font-bold text-slate-800 text-sm">No Research Patient Cases Recorded</h4>
+              <p className="text-xs text-slate-500 max-w-sm mx-auto">
+                No patient records exist. Click 'Add Patient Case' above or log a patient case directly from the ESC Clinical Decision Tree.
+              </p>
+              <button
+                onClick={() => handleOpenAddModal()}
+                className="mt-2 bg-blue-600 hover:bg-blue-700 text-white font-semibold text-xs px-4 py-2 rounded-xl transition-all shadow-xs"
+              >
+                + Add First Patient Case
+              </button>
+            </div>
+          ) : (
+            patients.map((pt) => {
+              const baseline = pt.bpLogs.find(l => l.timeOffset.includes('0'));
+              const bp30 = pt.bpLogs.find(l => l.timeOffset.includes('30'));
+              const bp60 = pt.bpLogs.find(l => l.timeOffset.includes('60'));
+              const bp90 = pt.bpLogs.find(l => l.timeOffset.includes('90'));
 
-            return (
-              <div key={pt.id} className="p-5 hover:bg-slate-50/80 transition-colors space-y-3">
-                <div className="flex flex-col md:flex-row md:items-center justify-between gap-2">
-                  <div className="flex items-center space-x-3">
-                    <div className="w-10 h-10 rounded-full bg-slate-900 text-white font-black text-sm flex items-center justify-center shrink-0">
-                      {pt.patientInitials}
-                    </div>
-                    <div>
-                      <div className="flex items-center space-x-2">
-                        <h4 className="font-bold text-slate-900 text-sm">{pt.patientInitials} ({pt.age}y, {pt.gender})</h4>
-                        <span className="bg-rose-100 text-rose-800 text-[10px] font-bold px-2 py-0.5 rounded">
-                          {pt.primaryDiagnosis}
-                        </span>
-                        {pt.syncedToGoogleSheets && (
-                          <span className="bg-emerald-100 text-emerald-800 text-[10px] font-bold px-2 py-0.5 rounded flex items-center">
-                            <CheckCircle className="w-3 h-3 mr-1" />
-                            Synced to Sheets
+              return (
+                <div key={pt.id} className="p-5 hover:bg-slate-50/80 transition-colors space-y-3">
+                  <div className="flex flex-col md:flex-row md:items-center justify-between gap-2">
+                    <div className="flex items-center space-x-3">
+                      <div className="w-10 h-10 rounded-full bg-slate-900 text-white font-black text-sm flex items-center justify-center shrink-0">
+                        {pt.patientInitials}
+                      </div>
+                      <div>
+                        <div className="flex items-center space-x-2">
+                          <h4 className="font-bold text-slate-900 text-sm">{pt.patientInitials} ({pt.age}y, {pt.gender})</h4>
+                          <span className="bg-rose-100 text-rose-800 text-[10px] font-bold px-2 py-0.5 rounded">
+                            {pt.primaryDiagnosis}
                           </span>
-                        )}
-                      </div>
-                      <div className="text-xs text-slate-500 mt-0.5">
-                        Medication: <strong className="text-slate-800">{pt.medicationGiven}</strong> ({pt.medicationDose}) • Route: {pt.route}
+                          {pt.syncedToGoogleSheets && (
+                            <span className="bg-emerald-100 text-emerald-800 text-[10px] font-bold px-2 py-0.5 rounded flex items-center">
+                              <CheckCircle className="w-3 h-3 mr-1" />
+                              Synced to Sheets
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-xs text-slate-500 mt-0.5">
+                          Medication: <strong className="text-slate-800">{pt.medicationGiven}</strong> ({pt.medicationDose}) • Route: {pt.route}
+                        </div>
                       </div>
                     </div>
-                  </div>
 
-                  <div className="text-xs text-slate-400 font-medium">
-                    Logged: {new Date(pt.entryTimestamp).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' })}
+                    <div className="flex items-center space-x-2">
+                      <div className="text-xs text-slate-400 font-medium mr-1">
+                        Logged: {new Date(pt.entryTimestamp).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' })}
+                      </div>
+                      <button
+                        onClick={() => handleOpenAddModal(pt)}
+                        className="bg-white hover:bg-blue-50 text-blue-700 border border-slate-300 hover:border-blue-300 px-2.5 py-1.5 rounded-lg transition-colors flex items-center space-x-1 text-xs font-semibold shadow-2xs"
+                        title="Edit patient entry"
+                      >
+                        <Pencil className="w-3.5 h-3.5 text-blue-600" />
+                        <span>Edit Case</span>
+                      </button>
+                      {onDeletePatient && (
+                        <button
+                          onClick={() => {
+                            if (window.confirm(`Delete record for patient ${pt.patientInitials}?`)) {
+                              onDeletePatient(pt.id);
+                            }
+                          }}
+                          className="text-slate-400 hover:text-red-600 p-1.5 rounded-lg hover:bg-red-50 border border-slate-200 transition-colors"
+                          title="Delete patient record"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      )}
+                    </div>
                   </div>
-                </div>
 
                 {/* Serial Half-Hourly Blood Pressure Trajectory Boxes */}
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1">
@@ -719,7 +963,8 @@ function doPost(e) {
                 )}
               </div>
             );
-          })}
+          })
+        )}
         </div>
       </div>
 
@@ -729,11 +974,82 @@ function doPost(e) {
           <div className="bg-white rounded-2xl border border-slate-200 max-w-2xl w-full p-6 shadow-2xl relative my-8">
             
             <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-              <h3 className="text-lg font-bold text-slate-900">Add Clinical Research Case</h3>
+              <div>
+                <h3 className="text-lg font-bold text-slate-900">
+                  {editingPatientId ? 'Edit Clinical Research Case' : 'Add Clinical Research Case'}
+                </h3>
+                <p className="text-xs text-slate-500">
+                  {editingPatientId ? 'Modify details for patient case entry' : 'Auto-populate preset case or enter new patient details'}
+                </p>
+              </div>
               <button onClick={() => setShowAddModal(false)} className="text-slate-400 hover:text-slate-700 font-bold">✕</button>
             </div>
 
             <div className="mt-4 space-y-4 text-xs">
+              
+              {/* Presets & Load Existing Bar */}
+              <div className="bg-blue-50/80 p-3 rounded-xl border border-blue-200/80 space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="font-bold text-blue-900 text-xs flex items-center">
+                    <Sparkles className="w-3.5 h-3.5 mr-1 text-blue-600" />
+                    Auto-Populate Presets & Existing Patient Records:
+                  </span>
+                  {editingPatientId && (
+                    <span className="bg-amber-100 text-amber-900 text-[10px] font-bold px-2 py-0.5 rounded">
+                      Editing Case ID: {editingPatientId}
+                    </span>
+                  )}
+                </div>
+
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => handleApplyPreset('malignant_htn')}
+                    className="bg-white hover:bg-blue-100 text-blue-800 border border-blue-300 font-semibold text-[11px] px-2.5 py-1 rounded-lg transition-all"
+                  >
+                    ⚡ Malignant HTN
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleApplyPreset('eclampsia')}
+                    className="bg-white hover:bg-rose-100 text-rose-800 border border-rose-300 font-semibold text-[11px] px-2.5 py-1 rounded-lg transition-all"
+                  >
+                    ⚡ Eclampsia
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleApplyPreset('aortic_dissection')}
+                    className="bg-white hover:bg-amber-100 text-amber-800 border border-amber-300 font-semibold text-[11px] px-2.5 py-1 rounded-lg transition-all"
+                  >
+                    ⚡ Aortic Dissection
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleApplyPreset('pulmonary_edema')}
+                    className="bg-white hover:bg-emerald-100 text-emerald-800 border border-emerald-300 font-semibold text-[11px] px-2.5 py-1 rounded-lg transition-all"
+                  >
+                    ⚡ Pulmonary Edema
+                  </button>
+
+                  {patients.length > 0 && (
+                    <select
+                      onChange={(e) => {
+                        const found = patients.find(p => p.id === e.target.value);
+                        if (found) handleOpenAddModal(found);
+                      }}
+                      value={editingPatientId || ''}
+                      className="bg-white text-slate-700 border border-slate-300 font-semibold text-[11px] px-2 py-1 rounded-lg outline-none ml-auto max-w-[200px] truncate"
+                    >
+                      <option value="" disabled>-- Load Existing Patient --</option>
+                      {patients.map(p => (
+                        <option key={p.id} value={p.id}>
+                          Load: {p.patientInitials} ({p.age}y {p.gender})
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                </div>
+              </div>
               
               {/* Demographics */}
               <div className="grid grid-cols-3 gap-3">
@@ -907,7 +1223,7 @@ function doPost(e) {
                 onClick={handleSavePatient}
                 className="bg-blue-600 hover:bg-blue-700 text-white px-5 py-2 rounded-xl text-xs font-bold shadow-xs transition-all"
               >
-                Save Research Case
+                {editingPatientId ? 'Save Changes' : 'Save Research Case'}
               </button>
             </div>
 
@@ -941,32 +1257,69 @@ function doPost(e) {
 
               {!authUser ? (
                 <div className="flex items-center justify-between bg-white p-3 rounded-lg border border-slate-200">
-                  <span className="text-xs text-slate-600">Sign in with Google to create or link spreadsheets:</span>
+                  <span className="text-xs text-slate-600 font-medium">Sign in with Google to manage sheet connection:</span>
                   <button
                     onClick={handleGoogleLogin}
                     disabled={isLoggingIn}
-                    className="bg-blue-600 hover:bg-blue-700 text-white font-semibold text-xs px-3 py-1.5 rounded-lg transition-all"
+                    className="bg-blue-600 hover:bg-blue-700 text-white font-semibold text-xs px-3 py-1.5 rounded-lg transition-all shrink-0 ml-2"
                   >
                     {isLoggingIn ? 'Signing in...' : 'Sign in with Google'}
                   </button>
                 </div>
               ) : (
-                <div className="space-y-2">
+                <div className="space-y-2.5">
                   <div className="flex items-center justify-between text-xs bg-white p-2.5 rounded-lg border border-slate-200">
-                    <span className="text-slate-700 font-medium truncate">Account: {authUser.displayName || authUser.email}</span>
-                    <button
-                      onClick={handleCreateNewGoogleSheet}
-                      disabled={isCreatingSheet}
-                      className="bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-xs px-3 py-1.5 rounded-lg transition-all shrink-0 ml-2"
-                    >
-                      {isCreatingSheet ? 'Creating Sheet...' : 'Auto-Create Google Sheet'}
-                    </button>
+                    <span className="text-slate-700 font-medium truncate">Google Account: <strong>{authUser.displayName || authUser.email}</strong></span>
                   </div>
 
-                  {directSheetUrl && (
-                    <div className="text-xs text-slate-600 bg-emerald-50 p-2.5 rounded-lg border border-emerald-200 flex items-center justify-between">
-                      <span className="truncate">Linked: <a href={directSheetUrl} target="_blank" rel="noopener noreferrer" className="font-bold text-emerald-800 underline">{directSheetUrl}</a></span>
-                      <a href={directSheetUrl} target="_blank" rel="noopener noreferrer" className="text-emerald-700 hover:text-emerald-900 font-bold ml-2">Open</a>
+                  {directSheetId ? (
+                    <div className="text-xs bg-emerald-50/80 p-3 rounded-xl border border-emerald-200 space-y-2">
+                      <div className="flex items-center justify-between">
+                        <span className="font-bold text-slate-800">
+                          {directSheetTitle || 'Hypertensive Emergency Clinical Trial Data'}
+                        </span>
+                        <span className="bg-emerald-100 text-emerald-800 text-[10px] font-bold px-2 py-0.5 rounded flex items-center">
+                          <CheckCircle className="w-3 h-3 mr-1" /> Connected in Background
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-slate-500">
+                        Data stays connected in the background. New patient cases auto-sync automatically.
+                      </p>
+                      <div className="flex items-center space-x-2 pt-1 border-t border-emerald-100">
+                        <a
+                          href={directSheetUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-xs px-3 py-1.5 rounded-lg transition-all flex items-center space-x-1"
+                        >
+                          <span>Open Sheet</span>
+                          <ExternalLink className="w-3 h-3" />
+                        </a>
+                        <button
+                          onClick={handleCreateNewGoogleSheet}
+                          disabled={isCreatingSheet}
+                          className="bg-white hover:bg-slate-50 text-slate-700 border border-slate-300 font-semibold text-xs px-3 py-1.5 rounded-lg transition-all"
+                        >
+                          {isCreatingSheet ? 'Creating...' : 'Connect to New Sheet'}
+                        </button>
+                        <button
+                          onClick={handleDisconnectSheet}
+                          className="text-red-600 hover:text-red-700 font-semibold text-xs px-2 py-1.5 ml-auto"
+                        >
+                          Disconnect
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="flex items-center justify-between bg-white p-3 rounded-lg border border-slate-200">
+                      <span className="text-xs text-slate-600 font-medium">No active sheet connected:</span>
+                      <button
+                        onClick={handleCreateNewGoogleSheet}
+                        disabled={isCreatingSheet}
+                        className="bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-xs px-3 py-1.5 rounded-lg transition-all shrink-0 ml-2"
+                      >
+                        {isCreatingSheet ? 'Creating Sheet...' : 'Auto-Create Google Sheet'}
+                      </button>
                     </div>
                   )}
                 </div>
